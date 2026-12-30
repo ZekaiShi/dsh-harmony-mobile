@@ -134,8 +134,8 @@ export class MediaFiles {
     const extension = asset.mime.split('/')[1];
     const selected = await new picker.DocumentViewPicker(context).save({ newFileNames: ['DSH-Image-' + Date.now() + '.' + extension], fileSuffixChoices: [extension.toUpperCase() + '|.' + extension] });
     if (!selected.length) return false;
-    const target = fileIo.openSync(selected[0], fileIo.OpenMode.WRITE_ONLY);
-    try { fileIo.copyFileSync(this.path(asset), target.fd); } finally { fileIo.closeSync(target); }
+    const target: fileIo.File = await fileIo.open(selected[0], fileIo.OpenMode.WRITE_ONLY);
+    try { await fileIo.copyFile(this.path(asset), target.fd); } finally { await fileIo.close(target); }
     return true;
     } catch (_) { throw new Error('图片导出失败。'); }
   }

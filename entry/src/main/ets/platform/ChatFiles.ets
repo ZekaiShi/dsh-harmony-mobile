@@ -7,6 +7,8 @@ import { ImageAsset } from '../core/MediaCore';
 import { MediaFiles } from './MediaFiles';
 
 export class ChatFiles {
+  // Reserve the full size and protect unfinished files from prune until close.
+  private static pending: Map<string, number> = new Map<string, number>();
   private root: string = '';
   private images: MediaFiles = new MediaFiles('chat-images');
   load(context: common.Context): void {
@@ -40,14 +42,14 @@ export class ChatFiles {
     if (/\.(png|jpe?g|webp)$/i.test(name)) { const ref = this.imageRef(await this.images.importUri(uri)); ref.name = name; return ref; }
     const pdf = /\.pdf$/i.test(name);
     if (!pdf && !/\.(txt|md|json|csv|log|ts|js|py|html|css|ya?ml|xml)$/i.test(name)) throw new Error('目前支持 UTF-8 文本、代码和 PDF。Word、压缩包、音频暂不支持。');
-    const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY); let bytes: Uint8Array;
+    const file: fileIo.File = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY); let bytes: Uint8Array;
     try {
-      const size = fileIo.statSync(file.fd).size;
+      const size: number = (await fileIo.stat(file.fd)).size;
       if (size < 1 || size > (pdf ? 4 * 1024 * 1024 : 256 * 1024)) throw new Error(pdf ? 'PDF 需小于 4 MiB。' : '文本文件需小于 256 KiB。');
       const buffer = new ArrayBuffer(size);
-      if (fileIo.readSync(file.fd, buffer) !== size) throw new Error('附件未读取完整。');
+      if (await fileIo.read(file.fd, buffer) !== size) throw new Error('附件未读取完整。');
       bytes = new Uint8Array(buffer);
-    } finally { fileIo.closeSync(file); }
+    } finally { await fileIo.close(file); }
     const ref = new ChatAttachment(); ref.kind = pdf ? 'pdf' : 'text'; ref.mime = pdf ? 'application/pdf' : 'text/plain'; ref.name = name;
     ref.size = bytes.length; ref.file = util.generateRandomUUID(true) + (pdf ? '.pdf' : '.txt');
     if (pdf) {
@@ -60,11 +62,19 @@ export class ChatFiles {
       ref.tokens = ChatFeatures.textTokens(text);
     }
     let total = ref.size;
-    for (const old of fileIo.listFileSync(this.root)) if (/^[a-zA-Z0-9_-]+\.(txt|pdf)$/.test(old)) total += fileIo.statSync(this.root + '/' + old).size;
+    ChatFiles.pending.forEach((size: number): void => { total += size; });
+    for (const old of fileIo.listFileSync(this.root)) {
+      if (!ChatFiles.pending.has(old) && /^[a-zA-Z0-9_-]+\.(txt|pdf)$/.test(old)) total += fileIo.statSync(this.root + '/' + old).size;
+    }
     if (total > 64 * 1024 * 1024) throw new Error('本机文档达到 64 MiB，请删除不用的对话附件。');
-    const output = fileIo.openSync(this.root + '/' + ref.file, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-    try { if (fileIo.writeSync(output.fd, bytes.buffer as ArrayBuffer) !== bytes.length) throw new Error('附件未能完整保存。'); fileIo.fsyncSync(output.fd); }
-    finally { fileIo.closeSync(output); }
+    ChatFiles.pending.set(ref.file, ref.size);
+    try {
+      const output: fileIo.File = await fileIo.open(this.root + '/' + ref.file, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      try {
+        if (await fileIo.write(output.fd, bytes.buffer as ArrayBuffer) !== bytes.length) throw new Error('附件未能完整保存。');
+        await fileIo.fsync(output.fd);
+      } finally { await fileIo.close(output); }
+    } finally { ChatFiles.pending.delete(ref.file); }
     return ref;
   }
   resolve(ref: ChatAttachment): ResolvedAttachment {
@@ -84,7 +94,7 @@ export class ChatFiles {
     for (const conversation of data.conversations) { add(conversation.draftAttachments); for (const message of conversation.messages) add(message.attachments); }
     for (const folder of ['chat-files','chat-images']) {
       const root = folder === 'chat-files' ? this.root : this.root.replace(/\/chat-files$/, '/chat-images');
-      for (const file of fileIo.listFileSync(root)) if (/^[a-zA-Z0-9_-]+\.(txt|pdf|jpeg|png|webp)$/.test(file) && !keep.includes(file)) fileIo.unlinkSync(root + '/' + file);
+      for (const file of fileIo.listFileSync(root)) if (/^[a-zA-Z0-9_-]+\.(txt|pdf|jpeg|png|webp)$/.test(file) && !keep.includes(file) && !ChatFiles.pending.has(file)) fileIo.unlinkSync(root + '/' + file);
     }
   }
 }

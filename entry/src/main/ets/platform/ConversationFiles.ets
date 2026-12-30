@@ -112,8 +112,8 @@ export class ConversationFiles {
       if (!uris.length) return 0;
       if (uris.length !== result.files.length) throw new Error('请选择保存全部分段，或改用 PDF / Markdown。');
       for (let index = 0; index < uris.length; index++) {
-        const target = fileIo.openSync(uris[index], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-        try { fileIo.copyFileSync(result.files[index], target.fd); } finally { fileIo.closeSync(target); }
+        const target: fileIo.File = await fileIo.open(uris[index], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+        try { await fileIo.copyFile(result.files[index], target.fd); } finally { await fileIo.close(target); }
       }
       return uris.length;
     } finally { ConversationFiles.dispose(context, result); }
